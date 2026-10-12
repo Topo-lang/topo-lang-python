@@ -1,4 +1,5 @@
 #include "PythonEmitter.h"
+#include "topo/Transpile/EmissionValidation.h"
 #include <algorithm>
 #include <cctype>
 #include <functional>
@@ -195,6 +196,16 @@ PythonEmitter::PythonEmitter(TypeBinder binder) : binder_(std::move(binder)) {}
 
 EmitResult PythonEmitter::emit(const TranspileModule& module) {
     EmitResult result;
+    result.errors = validateEmission(module);
+    visitModuleExprs(module, [&](const Expr& expr) {
+        if (expr.kind() != Expr::Kind::Lambda) return;
+        const auto& lambda = static_cast<const LambdaExpr&>(expr);
+        if (lambda.body.size() != 1 || lambda.body.front()->kind() != Stmt::Kind::Return ||
+            !static_cast<const ReturnStmt&>(*lambda.body.front()).value) {
+            result.errors.push_back({"lambda", "Python block lambda requires a named function; body cannot be replaced with a placeholder",
+                expr.sourceSpan ? expr.sourceSpan->file + ":" + std::to_string(expr.sourceSpan->startLine) : ""});
+        }
+    });
 
     // Collect imports needed
     bool needsDataclass = !module.types.empty();
@@ -571,7 +582,16 @@ std::string PythonEmitter::emitExpr(const Expr& expr) {
     }
     case Expr::Kind::Call: {
         const auto& e = static_cast<const CallExpr&>(expr);
-        std::string result = e.callee + "(";
+        std::string receiver;
+        if (e.receiver) {
+            receiver = emitExpr(*e.receiver);
+            const auto kind = e.receiver->kind();
+            if (kind != Expr::Kind::VarRef && kind != Expr::Kind::Call &&
+                kind != Expr::Kind::MemberAccess && kind != Expr::Kind::Index &&
+                kind != Expr::Kind::Construct) receiver = "(" + receiver + ")";
+            receiver += ".";
+        }
+        std::string result = receiver + e.callee + "(";
         for (size_t i = 0; i < e.args.size(); ++i) {
             if (i > 0) result += ", ";
             result += emitExpr(*e.args[i]);
@@ -611,6 +631,9 @@ std::string PythonEmitter::emitExpr(const Expr& expr) {
         result += ")";
         return result;
     }
+    case Expr::Kind::MethodReference:
+        // validateEmission records a hard error before any placeholder is returned.
+        return "None";
     case Expr::Kind::Lambda: {
         const auto& e = static_cast<const LambdaExpr&>(expr);
         // Single-expression lambdas → lambda; multi-statement → nested def
