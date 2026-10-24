@@ -9,6 +9,7 @@ endif()
 
 # Lang type tests (header-only, no Python toolchain dependency at link time)
 add_executable(topo-lang-python-tests
+    unit/WholeExternalTypeTest.cpp
     unit/PythonStubGeneratorTest.cpp
     unit/PythonImportExtractorTest.cpp
     unit/PythonEmitterStdlibTest.cpp
